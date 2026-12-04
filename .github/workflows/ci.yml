@@ -1,0 +1,21 @@
+name: AEGIS-EVAL C11 CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile strict C11
+        run: gcc -std=c11 -O3 -Wall -Wextra -Werror -pedantic src/aegis_eval.c -o aegis_eval.exe
+      - name: Unit and tamper tests
+        run: ./aegis_eval.exe --test
+      - name: Benchmark and full-chain integrity
+        run: ./aegis_eval.exe --benchmark
+      - name: Deterministic adversarial probe
+        run: python3 runner/eval_probe.py --mode sim
+      - name: Export certificate
+        run: test -s aegis_audit_certificate.json

@@ -1,0 +1,22 @@
+﻿{
+    "settings":  {
+                     "files.exclude":  {
+                                           "**/*.exe":  true,
+                                           "**/*.o":  true
+                                       }
+                 },
+    "folders":  [
+                    {
+                        "name":  "1. AEGIS-EVAL (Target Harness)",
+                        "path":  "C:\\Users\\BEDIUS SYSTEM\\Documents\\AEGIS-EVAL"
+                    },
+                    {
+                        "name":  "2. EMPIRE DE CODE (Ref Fixed-Point \u0026 Routers)",
+                        "path":  "C:\\Users\\BEDIUS SYSTEM\\Documents\\AAA EMPIRE DE CODE"
+                    },
+                    {
+                        "name":  "3. EMPIRE D\u0027AUTOMATISATION (Ref C11 \u0026 Crypto)",
+                        "path":  "C:\\Users\\BEDIUS SYSTEM\\Documents\\EMPIRE_D_AUTOMATISATION"
+                    }
+                ]
+}
