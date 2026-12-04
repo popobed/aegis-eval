@@ -21,7 +21,11 @@
 #include <time.h>
 #endif
 
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wsign-compare"
+#pragma GCC diagnostic ignored "-Wunused-parameter"
 #include "tweetnacl.c"
+#pragma GCC diagnostic pop
 
 #define AEGIS_Q32 4294967296LL
 #define AEGIS_MAX_TRACES 1024u
