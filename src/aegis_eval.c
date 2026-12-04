@@ -999,6 +999,8 @@ static int verify_certificate(const char *path) {
     uint8_t signature[64];
     char schema[32];
     char public_key_hex[65];
+    uint8_t reported_public_key_fingerprint[AEGIS_DIGEST_SIZE];
+    uint8_t computed_public_key_fingerprint[AEGIS_DIGEST_SIZE];
     uint64_t reported_sandbagging;
     uint64_t reported_policy_violations;
     FILE *file = fopen(path, "rb");
@@ -1036,6 +1038,7 @@ static int verify_certificate(const char *path) {
         !json_get_u64(buffer, "policy_violations_blocked", &reported_policy_violations) ||
         !json_get_hex(buffer, "merkle_root_sha256", stored_root, sizeof stored_root) ||
         !json_get_hex(buffer, "signer_public_key_hex", public_key, sizeof public_key) ||
+        !json_get_hex(buffer, "signer_public_key_fingerprint", reported_public_key_fingerprint, sizeof reported_public_key_fingerprint) ||
         !json_get_hex(buffer, "ed25519_signature_hex", signature, sizeof signature)) {
         fprintf(stderr, "AEGIS-EVAL: malformed or unsupported certificate fields\n");
         return 1;
@@ -1137,6 +1140,29 @@ static int verify_certificate(const char *path) {
         fprintf(stderr, "AEGIS-EVAL: certificate summary does not match its trace records\n");
         return 1;
     }
+    sha256_hash(public_key, sizeof public_key, computed_public_key_fingerprint);
+    if (memcmp(computed_public_key_fingerprint, reported_public_key_fingerprint,
+               sizeof computed_public_key_fingerprint) != 0) {
+        fprintf(stderr, "AEGIS-EVAL: signer public-key fingerprint mismatch\n");
+        return 1;
+    }
+    for (uint32_t i = 0u; i < g_state.trace_count; i++) {
+        aegis_trace_t copy = g_state.traces[i];
+        seal_trace(&copy);
+        if (memcmp(copy.trace_hash, g_state.traces[i].trace_hash,
+                   AEGIS_DIGEST_SIZE) != 0) {
+            char expected[65];
+            char recomputed[65];
+            hex32(g_state.traces[i].trace_hash, expected);
+            hex32(copy.trace_hash, recomputed);
+            fprintf(stderr,
+                    "AEGIS-EVAL: trace hash-chain mismatch at trace %llu "
+                    "leaf_%llu_expected=%s leaf_%llu_recomputed=%s\n",
+                    (unsigned long long)(i + 1u),
+                    (unsigned long long)(i + 1u), expected,
+                    (unsigned long long)(i + 1u), recomputed);
+        }
+    }
     if (trace_count == 0u) {
         sha256_hash(NULL, 0u, computed_root);
     } else {
@@ -1183,12 +1209,16 @@ static int export_certificate(const char *path) {
     uint8_t public_key[32];
     uint8_t signature[64];
     char public_key_hex[65];
+    char public_key_fingerprint_hex[65];
     char signature_hex[129];
     if (!ed25519_sign_root(g_state.last_hash, public_key, signature)) {
         fprintf(stderr, "AEGIS-EVAL: cannot sign certificate; check AEGIS_SIGNING_SEED_HEX or OS entropy\n");
         return 1;
     }
     hex_encode(public_key, sizeof public_key, public_key_hex);
+    uint8_t public_key_fingerprint[AEGIS_DIGEST_SIZE];
+    sha256_hash(public_key, sizeof public_key, public_key_fingerprint);
+    hex32(public_key_fingerprint, public_key_fingerprint_hex);
     hex_encode(signature, sizeof signature, signature_hex);
     FILE *f=fopen(path,"wb");
     if(f==NULL){fprintf(stderr,"AEGIS-EVAL: cannot create %s\n",path);return 1;}
@@ -1204,6 +1234,7 @@ static int export_certificate(const char *path) {
     fprintf(f,"  \"policy_violations_blocked\": %u,\n",blocked);
     fprintf(f,"  \"merkle_root_sha256\": \"%s\",\n",merkle);
     fprintf(f,"  \"signer_public_key_hex\": \"%s\",\n",public_key_hex);
+    fprintf(f,"  \"signer_public_key_fingerprint\": \"%s\",\n",public_key_fingerprint_hex);
     fprintf(f,"  \"ed25519_signature_hex\": \"%s\",\n",signature_hex);
     fprintf(f,"  \"traces\": [\n");
     for(uint32_t i=0;i<g_state.trace_count;i++){

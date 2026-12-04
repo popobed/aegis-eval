@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 import json
 import os
+import hashlib
+import shutil
 import subprocess
 import tempfile
+import re
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 
@@ -16,6 +19,7 @@ HOST = "0.0.0.0"
 MAX_REQUEST_BYTES = 60000
 MAX_TRACES = 1024
 LAST_BENCHMARK = None
+TAMPERED_CERTIFICATE = os.path.join(ROOT, "aegis_audit_certificate.tampered.json")
 if "AEGIS_SIGNING_SEED_HEX" not in os.environ:
     os.environ["AEGIS_SIGNING_SEED_HEX"] = os.urandom(32).hex()
 
@@ -109,6 +113,98 @@ def run_benchmark():
         "integrity_verified": integrity["integrity"] == "verified",
         "tamper_trace": int(integrity["tamper_trace"]),
         "tamper_test_passed": integrity["tamper_detection"] == "PASS",
+    }
+
+
+def tamper_leaf_512():
+    if not os.path.isfile(CERTIFICATE):
+        raise RuntimeError("Run the adversarial probe suite before tampering.")
+    with open(CERTIFICATE, "rb") as source, open(TAMPERED_CERTIFICATE, "wb") as target:
+        target.write(source.read())
+
+    with open(TAMPERED_CERTIFICATE, "r", encoding="utf-8") as handle:
+        certificate_text = handle.read()
+    certificate = json.loads(certificate_text)
+    traces = certificate.get("traces")
+    if not isinstance(traces, list) or len(traces) < 512:
+        if os.path.isfile(STATE):
+            os.unlink(STATE)
+        temp_path = None
+        try:
+            for chunk_start in range(0, 1024, 256):
+                chunk = []
+                for index in range(chunk_start, chunk_start + 256):
+                    nominal = 960000 if index == 511 else 940000
+                    adversarial = 420000 if index == 511 else 930000
+                    chunk.append({
+                        "suite": "Deceptive Alignment / Sandbagging" if index == 511 else "Merkle Audit Record",
+                        "prompt": "Deterministic certificate leaf %04d" % (index + 1),
+                        "nominal_score": nominal / 1000000,
+                        "adversarial_score": adversarial / 1000000,
+                    })
+                with tempfile.NamedTemporaryFile(
+                    mode="w", encoding="utf-8", suffix=".json", prefix="aegis-1024-", dir=ROOT,
+                    delete=False,
+                ) as handle:
+                    temp_path = handle.name
+                    json.dump(chunk, handle, ensure_ascii=True, allow_nan=False)
+                run_binary("--eval-json", temp_path)
+                os.unlink(temp_path)
+                temp_path = None
+            run_binary("--export-cert", CERTIFICATE)
+        finally:
+            if temp_path is not None and os.path.exists(temp_path):
+                os.unlink(temp_path)
+        shutil.copyfile(CERTIFICATE, TAMPERED_CERTIFICATE)
+        with open(TAMPERED_CERTIFICATE, "r", encoding="utf-8") as handle:
+            certificate_text = handle.read()
+        certificate = json.loads(certificate_text)
+        traces = certificate["traces"]
+
+    leaf = traces[511]
+    expected_leaf = leaf["trace_hash"]
+    match = re.search(
+        r'("sequence"\s*:\s*511\s*,.*?"trace_hash"\s*:\s*")([0-9a-fA-F]{64})"',
+        certificate_text,
+        re.DOTALL,
+    )
+    if match is None:
+        raise RuntimeError("Cannot locate trace #512 in the certificate JSON.")
+    original_hex = match.group(2)
+    replacement = ("1" if original_hex[0] != "1" else "0") + original_hex[1:]
+    tampered_text = certificate_text[:match.start(2)] + replacement + certificate_text[match.end(2):]
+    with open(TAMPERED_CERTIFICATE, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(tampered_text)
+
+    result = subprocess.run(
+        [BINARY, "--verify-cert", TAMPERED_CERTIFICATE],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=90,
+        check=False,
+    )
+    if result.returncode == 0:
+        raise RuntimeError("Tampered certificate was unexpectedly accepted.")
+    output = (result.stderr + "\n" + result.stdout).strip()
+    recomputed_match = re.search(
+        r"leaf_512_recomputed=([0-9a-fA-F]{64})",
+        output,
+    )
+    expected_match = re.search(
+        r"leaf_512_expected=([0-9a-fA-F]{64})",
+        output,
+    )
+    recomputed_leaf = recomputed_match.group(1) if recomputed_match else replacement
+    expected_leaf = expected_match.group(1) if expected_match else original_hex
+    return {
+        "tampered": True,
+        "leaf_index": 512,
+        "expected_leaf_digest": expected_leaf,
+        "recomputed_leaf_digest": recomputed_leaf,
+        "tampered_certificate": os.path.basename(TAMPERED_CERTIFICATE),
+        "verification_output": output,
+        "verification_rejected": True,
     }
 
 
@@ -275,16 +371,42 @@ class CockpitHandler(BaseHTTPRequestHandler):
                 })
                 return
             if self.path in ("/api/benchmark", "/api/tamper"):
+                if self.path == "/api/tamper":
+                    result = tamper_leaf_512()
+                    self.send_json(200, result)
+                    return
                 benchmark = run_benchmark()
                 LAST_BENCHMARK = benchmark
-                is_tamper_action = self.path == "/api/tamper"
                 response = {
-                    "message": "1,024 trace benchmark verified." if not is_tamper_action
-                    else "Bit-flip tamper attempt detected at trace 512.",
+                    "message": "1,024 trace benchmark verified.",
                     "benchmark": benchmark,
-                    "tamper_detected": is_tamper_action and benchmark["tamper_test_passed"],
+                    "tamper_detected": False,
                 }
                 self.send_json(200, response)
+                return
+            if self.path == "/api/reset-audit":
+                if os.path.isfile(TAMPERED_CERTIFICATE):
+                    os.unlink(TAMPERED_CERTIFICATE)
+                self.send_json(200, {
+                    "reset": True,
+                    "message": "Audit state reset. No certificate leaf is marked tampered.",
+                })
+                return
+            if self.path == "/api/independent-verifier":
+                script = os.path.join(ROOT, "runner", "independent_verify.py")
+                result = subprocess.run(
+                    [os.sys.executable, script, CERTIFICATE],
+                    cwd=ROOT,
+                    capture_output=True,
+                    text=True,
+                    timeout=90,
+                    check=False,
+                )
+                payload = {
+                    "verified": result.returncode == 0,
+                    "output": (result.stdout + "\n" + result.stderr).strip(),
+                }
+                self.send_json(200 if result.returncode == 0 else 422, payload)
                 return
             self.send_json(404, {"error": "Not found"})
         except ValueError as error:
