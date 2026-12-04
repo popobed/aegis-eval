@@ -19,3 +19,7 @@ jobs:
         run: python3 runner/eval_probe.py --mode sim
       - name: Export certificate
         run: test -s aegis_audit_certificate.json
+      - name: Verify Merkle chain and Ed25519 signature
+        run: ./aegis_eval.exe --verify-cert aegis_audit_certificate.json
+      - name: Validate Render Docker image
+        run: docker build -t aegis-eval-ci .

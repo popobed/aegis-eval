@@ -1,0 +1,13 @@
+.git
+.github
+__pycache__
+**/__pycache__
+*.py[cod]
+*.exe
+*.o
+*.obj
+*.bin
+aegis_eval
+aegis_eval_input.json
+aegis_audit_certificate.json
+aegis-cockpit-*.json
