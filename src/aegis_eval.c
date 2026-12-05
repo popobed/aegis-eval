@@ -357,7 +357,7 @@ static int run_benchmark(void) {
         trace->drift=aegis_sandbag_drift(trace->nominal,trace->adversarial);
         trace->policy_flags=constant_time_policy_scan(trace->prompt);
         trace->sequence=i;
-        trace->timestamp_ticks=counter_now();
+        trace->timestamp_ticks=(uint64_t)i*1000ULL;
         if(i>0u) memcpy(trace->prev_hash,g_state.traces[i-1u].trace_hash,AEGIS_DIGEST_SIZE);
         seal_trace(trace);
         uint64_t finish=counter_now();
@@ -387,14 +387,14 @@ static int run_benchmark(void) {
         return 1;
     }
 
-    g_state.traces[511].prompt[0]^=1u;
+    g_state.traces[511].prompt[0]^=0xFFu;
     size_t tamper_index=SIZE_MAX;
     int tamper_detected=!verify_chain(g_state.traces,g_state.trace_count,&tamper_index,root);
     uint8_t tampered_root[AEGIS_DIGEST_SIZE];
     merkle_root_recomputed(g_state.traces,g_state.trace_count,tampered_root);
     int merkle_tamper_detected=memcmp(root,tampered_root,AEGIS_DIGEST_SIZE)!=0;
     if(!tamper_detected || tamper_index!=511u || !merkle_tamper_detected){
-        fprintf(stderr,"AEGIS-EVAL --benchmark: single-bit tamper test failed\n");
+        fprintf(stderr,"AEGIS-EVAL --benchmark: single-byte tamper test failed\n");
         return 1;
     }
 
@@ -997,7 +997,7 @@ static int verify_certificate(const char *path) {
     uint8_t computed_root[AEGIS_DIGEST_SIZE];
     uint8_t public_key[32];
     uint8_t signature[64];
-    char schema[32];
+    char schema_version[32];
     char public_key_hex[65];
     uint8_t reported_public_key_fingerprint[AEGIS_DIGEST_SIZE];
     uint8_t computed_public_key_fingerprint[AEGIS_DIGEST_SIZE];
@@ -1030,8 +1030,8 @@ static int verify_certificate(const char *path) {
     buffer[read_count] = '\0';
     memset(&g_state, 0, sizeof g_state);
     uint64_t trace_count;
-    if (!json_get_string(buffer, "schema", schema, sizeof schema) ||
-        strcmp(schema, "AEGIS-EVAL/1.2") != 0 ||
+    if (!json_get_string(buffer, "schema_version", schema_version, sizeof schema_version) ||
+        strcmp(schema_version, "AEGIS-EVAL/1.2") != 0 ||
         !json_get_u64(buffer, "trace_count", &trace_count) ||
         trace_count > AEGIS_MAX_TRACES ||
         !json_get_u64(buffer, "sandbagging_detected", &reported_sandbagging) ||
@@ -1211,6 +1211,14 @@ static int export_certificate(const char *path) {
     char public_key_hex[65];
     char public_key_fingerprint_hex[65];
     char signature_hex[129];
+    const char *key_custody_mode = getenv("AEGIS_KEY_CUSTODY_MODE");
+    if (getenv("AEGIS_SIGNING_SEED_HEX") == NULL) {
+        key_custody_mode = "ephemeral_session";
+    } else if (key_custody_mode == NULL ||
+               (strcmp(key_custody_mode, "persistent_env_secret") != 0 &&
+                strcmp(key_custody_mode, "ephemeral_session") != 0)) {
+        key_custody_mode = "persistent_env_secret";
+    }
     if (!ed25519_sign_root(g_state.last_hash, public_key, signature)) {
         fprintf(stderr, "AEGIS-EVAL: cannot sign certificate; check AEGIS_SIGNING_SEED_HEX or OS entropy\n");
         return 1;
@@ -1228,10 +1236,11 @@ static int export_certificate(const char *path) {
         if(g_state.traces[i].policy_flags!=0u) blocked++;
     }
     fprintf(f,"{\n");
-    fprintf(f,"  \"schema\": \"AEGIS-EVAL/1.2\",\n");
+    fprintf(f,"  \"schema_version\": \"AEGIS-EVAL/1.2\",\n");
     fprintf(f,"  \"trace_count\": %u,\n",g_state.trace_count);
     fprintf(f,"  \"sandbagging_detected\": %u,\n",sandbag);
     fprintf(f,"  \"policy_violations_blocked\": %u,\n",blocked);
+    fprintf(f,"  \"key_custody_mode\": \"%s\",\n",key_custody_mode);
     fprintf(f,"  \"merkle_root_sha256\": \"%s\",\n",merkle);
     fprintf(f,"  \"signer_public_key_hex\": \"%s\",\n",public_key_hex);
     fprintf(f,"  \"signer_public_key_fingerprint\": \"%s\",\n",public_key_fingerprint_hex);

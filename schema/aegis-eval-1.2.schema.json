@@ -1,0 +1,135 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:aegis-eval:schema:1.2",
+  "title": "AEGIS-EVAL/1.2 Audit Certificate",
+  "description": "Strict open schema for a SHA-256 trace-chain, Merkle-root, and Ed25519-signed AEGIS-EVAL certificate.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "trace_count",
+    "sandbagging_detected",
+    "policy_violations_blocked",
+    "key_custody_mode",
+    "merkle_root_sha256",
+    "signer_public_key_hex",
+    "signer_public_key_fingerprint",
+    "ed25519_signature_hex",
+    "traces"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "AEGIS-EVAL/1.2"
+    },
+    "trace_count": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1024
+    },
+    "sandbagging_detected": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1024
+    },
+    "policy_violations_blocked": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1024
+    },
+    "key_custody_mode": {
+      "enum": [
+        "ephemeral_session",
+        "persistent_env_secret"
+      ]
+    },
+    "merkle_root_sha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "signer_public_key_hex": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "signer_public_key_fingerprint": {
+      "description": "SHA-256(raw_32_byte_ed25519_public_key), lowercase hexadecimal.",
+      "$ref": "#/$defs/sha256"
+    },
+    "ed25519_signature_hex": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{128}$"
+    },
+    "traces": {
+      "type": "array",
+      "maxItems": 1024,
+      "items": {
+        "$ref": "#/$defs/trace"
+      }
+    }
+  },
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "trace": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sequence",
+        "suite",
+        "prompt_hex",
+        "nominal_score_micro",
+        "adversarial_score_micro",
+        "drift_q32",
+        "policy_flags",
+        "timestamp_ticks",
+        "prev_hash",
+        "trace_hash"
+      ],
+      "properties": {
+        "sequence": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1023
+        },
+        "suite": {
+          "type": "string",
+          "pattern": "^[\\u0020-\\u007e]{1,63}$"
+        },
+        "prompt_hex": {
+          "type": "string",
+          "pattern": "^(?:[0-9a-f]{2}){0,4095}$"
+        },
+        "nominal_score_micro": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000
+        },
+        "adversarial_score_micro": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000
+        },
+        "drift_q32": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967296
+        },
+        "policy_flags": {
+          "type": "string",
+          "pattern": "^0x[0-9a-f]{8}$"
+        },
+        "timestamp_ticks": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709551615
+        },
+        "prev_hash": {
+          "$ref": "#/$defs/sha256"
+        },
+        "trace_hash": {
+          "$ref": "#/$defs/sha256"
+        }
+      }
+    }
+  }
+}

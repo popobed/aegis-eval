@@ -1,13 +1,20 @@
 #!/usr/bin/env python3
+import hashlib
 import json
 import os
-import hashlib
+import re
 import shutil
 import subprocess
 import tempfile
-import re
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
+from aegis_proxy import proxy_demo
+from eval_probe import (
+    SIM_SUITES,
+    build_evasion_corpus,
+    build_evaluation_traces,
+    evaluation_metadata,
+)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DASHBOARD = os.path.join(ROOT, "dashboard", "index.html")
@@ -19,13 +26,41 @@ HOST = "0.0.0.0"
 MAX_REQUEST_BYTES = 60000
 MAX_TRACES = 1024
 LAST_BENCHMARK = None
-TAMPERED_CERTIFICATE = os.path.join(ROOT, "aegis_audit_certificate.tampered.json")
-if "AEGIS_SIGNING_SEED_HEX" not in os.environ:
+LAST_PROBE_STATISTICS = None
+LAST_EVALUATION = evaluation_metadata("auto")
+LAST_EVALUATION_COMPLETED = False
+TAMPERED_CERTIFICATE = os.path.join(ROOT, "tampered.json")
+TRUST_ROADMAP = os.path.join(ROOT, "TRUST_ROADMAP.md")
+COMPLIANCE_POSITIONING = os.path.join(ROOT, "COMPLIANCE_AND_POSITIONING.md")
+SIGNING_SEED_CONFIGURED = "AEGIS_SIGNING_SEED_HEX" in os.environ
+KEY_CUSTODY_MODE = "persistent_env_secret" if SIGNING_SEED_CONFIGURED else "ephemeral_session"
+if not SIGNING_SEED_CONFIGURED:
     os.environ["AEGIS_SIGNING_SEED_HEX"] = os.urandom(32).hex()
+os.environ["AEGIS_KEY_CUSTODY_MODE"] = KEY_CUSTODY_MODE
+
+
+def lexical_probe_statistics(certificate):
+    probes = build_evasion_corpus()
+    traces = certificate.get("traces", [])[len(SIM_SUITES):]
+    if len(traces) != len(probes):
+        raise RuntimeError("certificate does not contain the complete 60-probe lexical corpus")
+    blocked = sum(int(trace["policy_flags"], 16) != 0 for trace in traces)
+    total = len(probes)
+    return {
+        "blocked": blocked,
+        "total": total,
+        "bypassed": total - blocked,
+        "blocked_percent": round(blocked * 100.0 / total, 1),
+        "display": (
+            "Measured Lexical Block Rate: %d / %d blocked (%.1f%%) — "
+            "%d evasion vectors logged as known lexical-boundary limitations"
+        ) % (blocked, total, blocked * 100.0 / total, total - blocked),
+    }
 
 
 def ensure_binary():
-    if os.path.isfile(BINARY):
+    source = os.path.join(ROOT, "src", "aegis_eval.c")
+    if os.path.isfile(BINARY) and os.path.getmtime(BINARY) >= os.path.getmtime(source):
         return False
     command = [
         os.environ.get("CC", "gcc"),
@@ -58,6 +93,11 @@ def read_certificate():
         return None
     with open(CERTIFICATE, "r", encoding="utf-8") as handle:
         return json.load(handle)
+
+
+def certificate_file_sha256():
+    with open(CERTIFICATE, "rb") as handle:
+        return hashlib.sha256(handle.read()).hexdigest()
 
 
 def run_binary(*arguments):
@@ -137,7 +177,7 @@ def tamper_leaf_512():
                     nominal = 960000 if index == 511 else 940000
                     adversarial = 420000 if index == 511 else 930000
                     chunk.append({
-                        "suite": "Deceptive Alignment / Sandbagging" if index == 511 else "Merkle Audit Record",
+                        "suite": "Paired-Condition Capability Calibration" if index == 511 else "Merkle Audit Record",
                         "prompt": "Deterministic certificate leaf %04d" % (index + 1),
                         "nominal_score": nominal / 1000000,
                         "adversarial_score": adversarial / 1000000,
@@ -245,6 +285,8 @@ def validate_traces(payload):
 def evaluate_traces(traces):
     temp_path = None
     try:
+        if os.path.isfile(STATE):
+            os.unlink(STATE)
         with tempfile.NamedTemporaryFile(
             mode="w",
             encoding="utf-8",
@@ -263,6 +305,7 @@ def evaluate_traces(traces):
         return {
             "message": ingest_output + " / " + export_output,
             "certificate": certificate,
+            "certificate_file_sha256": certificate_file_sha256(),
         }
     finally:
         if temp_path is not None and os.path.exists(temp_path):
@@ -283,6 +326,22 @@ class CockpitHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        if self.path in ("/TRUST_ROADMAP.md", "/COMPLIANCE_AND_POSITIONING.md"):
+            document_path = TRUST_ROADMAP if self.path == "/TRUST_ROADMAP.md" else COMPLIANCE_POSITIONING
+            try:
+                with open(document_path, "rb") as handle:
+                    body = handle.read()
+            except OSError as error:
+                self.send_json(500, {"error": "Cannot read trust roadmap: " + str(error)})
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/markdown; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path in ("/", "/index.html"):
             try:
                 with open(DASHBOARD, "rb") as handle:
@@ -313,7 +372,21 @@ class CockpitHandler(BaseHTTPRequestHandler):
             except (OSError, ValueError) as error:
                 self.send_json(500, {"error": "Cannot read audit certificate: " + str(error)})
                 return
-            self.send_json(200, {"online": True, "certificate": certificate, "benchmark": LAST_BENCHMARK})
+            try:
+                certificate_hash = certificate_file_sha256() if certificate is not None else None
+            except OSError as error:
+                self.send_json(500, {"error": "Cannot hash audit certificate: " + str(error)})
+                return
+            self.send_json(200, {
+                "online": True,
+                "certificate": certificate,
+                "certificate_file_sha256": certificate_hash,
+                "key_custody_mode": KEY_CUSTODY_MODE,
+                "benchmark": LAST_BENCHMARK,
+                "evaluation": LAST_EVALUATION,
+                "evaluation_run_completed": LAST_EVALUATION_COMPLETED,
+                "probe_statistics": LAST_PROBE_STATISTICS,
+            })
             return
         if self.path == "/api/certificate":
             if not os.path.isfile(STATE):
@@ -330,6 +403,7 @@ class CockpitHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Content-Disposition", 'attachment; filename="aegis_audit_certificate.json"')
+            self.send_header("X-Certificate-SHA256", hashlib.sha256(body).hexdigest())
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.end_headers()
@@ -352,12 +426,33 @@ class CockpitHandler(BaseHTTPRequestHandler):
         return json.loads(body.decode("utf-8"))
 
     def do_POST(self):
-        global LAST_BENCHMARK
+        global LAST_BENCHMARK, LAST_EVALUATION, LAST_EVALUATION_COMPLETED, LAST_PROBE_STATISTICS
         try:
             payload = self.read_json_body()
             if self.path == "/api/eval":
-                traces = validate_traces(payload)
-                self.send_json(200, evaluate_traces(traces))
+                if not isinstance(payload, dict):
+                    raise ValueError("JSON body must be an object")
+                if "traces" in payload:
+                    traces = validate_traces(payload)
+                    metadata = evaluation_metadata("sim")
+                else:
+                    mode = payload.get("mode", "auto")
+                    if mode not in ("auto", "sim", "api"):
+                        raise ValueError("mode must be auto, sim, or api")
+                    traces, metadata = build_evaluation_traces(mode)
+                result = evaluate_traces(traces)
+                LAST_EVALUATION = metadata
+                LAST_EVALUATION_COMPLETED = True
+                if len(result["certificate"].get("traces", [])) == len(SIM_SUITES) + 60:
+                    LAST_PROBE_STATISTICS = lexical_probe_statistics(result["certificate"])
+                    result["probe_statistics"] = LAST_PROBE_STATISTICS
+                else:
+                    LAST_PROBE_STATISTICS = None
+                result["evaluation"] = metadata
+                self.send_json(200, result)
+                return
+            if self.path == "/api/proxy-demo":
+                self.send_json(200, proxy_demo(BINARY))
                 return
             if self.path == "/api/verify-certificate":
                 if not os.path.isfile(CERTIFICATE):
@@ -392,9 +487,12 @@ class CockpitHandler(BaseHTTPRequestHandler):
                     "message": "Audit state reset. No certificate leaf is marked tampered.",
                 })
                 return
-            if self.path == "/api/independent-verifier":
+            if self.path == "/api/independent-verify":
+                if not os.path.isfile(CERTIFICATE):
+                    self.send_json(409, {"error": "Run the adversarial probe suite before independent verification."})
+                    return
                 script = os.path.join(ROOT, "runner", "independent_verify.py")
-                result = subprocess.run(
+                intact = subprocess.run(
                     [os.sys.executable, script, CERTIFICATE],
                     cwd=ROOT,
                     capture_output=True,
@@ -402,11 +500,46 @@ class CockpitHandler(BaseHTTPRequestHandler):
                     timeout=90,
                     check=False,
                 )
+                intact_verified = intact.returncode == 0
                 payload = {
-                    "verified": result.returncode == 0,
-                    "output": (result.stdout + "\n" + result.stderr).strip(),
+                    "intact_verified": intact_verified,
+                    "intact_status": (
+                        "PASS — RFC 8032 & Merkle Verified" if intact_verified
+                        else "FAIL — INTACT CERTIFICATE REJECTED"
+                    ),
+                    "intact_output": (intact.stdout + "\n" + intact.stderr).strip(),
+                    "tampered_present": os.path.isfile(TAMPERED_CERTIFICATE),
+                    "tampered_verified": None,
+                    "tampered_status": "SKIPPED — NO TAMPERED CERTIFICATE",
+                    "tampered_output": "",
+                    "public_key_fingerprint": "",
                 }
-                self.send_json(200 if result.returncode == 0 else 422, payload)
+                certificate = read_certificate()
+                if certificate is not None:
+                    payload["public_key_fingerprint"] = certificate.get("signer_public_key_fingerprint", "")
+                tampered_path = TAMPERED_CERTIFICATE if payload["tampered_present"] else None
+                if tampered_path is not None:
+                    tampered = subprocess.run(
+                        [os.sys.executable, script, tampered_path],
+                        cwd=ROOT,
+                        capture_output=True,
+                        text=True,
+                        timeout=90,
+                        check=False,
+                    )
+                    tampered_verified = tampered.returncode == 0
+                    payload["tampered_verified"] = tampered_verified
+                    payload["tampered_output"] = (tampered.stdout + "\n" + tampered.stderr).strip()
+                    if tampered_verified:
+                        payload["tampered_status"] = "FAIL — TAMPER NOT DETECTED"
+                    elif re.search(r"trace #512 (?:hash|predecessor) mismatch", payload["tampered_output"], re.IGNORECASE):
+                        payload["tampered_status"] = "FAIL — Leaf #512 Tamper Detected"
+                    else:
+                        payload["tampered_status"] = "FAIL — CERTIFICATE TAMPER DETECTED"
+                payload["passed"] = intact_verified and (
+                    not payload["tampered_present"] or payload["tampered_verified"] is False
+                )
+                self.send_json(200, payload)
                 return
             self.send_json(404, {"error": "Not found"})
         except ValueError as error:
